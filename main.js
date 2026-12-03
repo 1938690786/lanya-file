@@ -186,31 +186,33 @@ $("btn-send-file").addEventListener("click", async () => {
   }
 });
 
-// ===== 监听后端事件 =====
-await listen("peer-connected", () => {
-  setStatus("已连接", "connected");
-  setConnected(true);
-  addSystem("对方已连接");
-});
-
-await listen("peer-disconnected", () => {
-  setStatus("已断开", "error");
-  setConnected(false);
-  addSystem("对方已断开");
-});
-
-await listen("text-received", (e) => {
-  addTextMessage(e.payload.text, false, Date.now());
-});
-
-await listen("file-received", (e) => {
-  const p = e.payload;
-  addFileMessage(p.name, p.size, false, Date.now(), p.fileId);
-});
-
-await listen("transfer-progress", (e) => {
-  // 可选：进度展示，先做简单日志
-  console.log("transfer", e.payload);
-});
-
+// ===== 启动 =====
 setStatus("未连接");
+
+// ===== 监听后端事件（包进 async IIFE，避免顶层 await） =====
+(async () => {
+  await listen("peer-connected", () => {
+    setStatus("已连接", "connected");
+    setConnected(true);
+    addSystem("对方已连接");
+  });
+
+  await listen("peer-disconnected", () => {
+    setStatus("已断开", "error");
+    setConnected(false);
+    addSystem("对方已断开");
+  });
+
+  await listen("text-received", (e) => {
+    addTextMessage(e.payload.text, false, Date.now());
+  });
+
+  await listen("file-received", (e) => {
+    const p = e.payload;
+    addFileMessage(p.name, p.size, false, Date.now(), p.fileId);
+  });
+
+  await listen("transfer-progress", (e) => {
+    console.log("transfer", e.payload);
+  });
+})();

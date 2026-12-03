@@ -8,7 +8,7 @@ export default defineConfig({
   },
   envPrefix: ["VITE_", "TAURI_"],
   build: {
-    target: "es2021",
+    target: "esnext",
     minify: "esbuild",
     sourcemap: false,
   },
