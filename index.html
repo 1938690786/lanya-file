@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>蓝牙互传 · Lanya</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="title">蓝亚互传</div>
+        <div id="status" class="status">未连接</div>
+      </header>
+
+      <section class="panel">
+        <div class="row">
+          <label class="role">
+            <input type="radio" name="role" value="server" checked />
+            作为服务端（被连接）
+          </label>
+          <label class="role">
+            <input type="radio" name="role" value="client" />
+            作为客户端（主动连接）
+          </label>
+        </div>
+
+        <div id="server-config" class="config">
+          <span>本机监听端口：</span>
+          <input id="listen-port" type="number" value="5200" />
+          <button id="btn-start">启动服务</button>
+          <span id="my-ip" class="hint"></span>
+        </div>
+
+        <div id="client-config" class="config" style="display:none">
+          <span>对方 IP：</span>
+          <input id="peer-ip" type="text" placeholder="例如 169.254.x.x" />
+          <span>端口：</span>
+          <input id="peer-port" type="number" value="5200" />
+          <button id="btn-connect">连接</button>
+        </div>
+      </section>
+
+      <section id="chat" class="chat">
+        <div id="messages" class="messages"></div>
+        <div class="composer">
+          <input id="text-input" type="text" placeholder="输入文本消息，回车发送" disabled />
+          <button id="btn-send-text" disabled>发送</button>
+          <button id="btn-send-file" disabled>发文件</button>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>
