@@ -29,6 +29,7 @@
           <span>本机监听端口：</span>
           <input id="listen-port" type="number" value="5200" />
           <button id="btn-start">启动服务</button>
+          <button id="btn-stop" class="btn-stop" style="display:none">中断</button>
           <span id="my-ip" class="hint"></span>
         </div>
 
@@ -38,6 +39,7 @@
           <span>端口：</span>
           <input id="peer-port" type="number" value="5200" />
           <button id="btn-connect">连接</button>
+          <button id="btn-stop-client" class="btn-stop" style="display:none">中断</button>
         </div>
       </section>
 
@@ -51,6 +53,5 @@
       </section>
     </div>
 
-    <script type="module" src="/main.js"></script>
-  </body>
+    <script type="module" src="/main.js"></script>  </body>
 </html>

@@ -71,10 +71,21 @@ async fn start_server(
     // 取一个对外的 IP 作为提示
     let hint_ip = local_ips().first().cloned().unwrap_or_else(|| "0.0.0.0".into());
 
+    // 创建取消通道，存入 state 供 disconnect 使用
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    *state.stop_tx.lock().await = Some(stop_tx);
+
     let app_handle = app.clone();
     tokio::spawn(async move {
-        // 接受第一个连接
-        match listener.accept().await {
+        // 用 select 让 accept 可被 stop_rx 取消
+        let accept_result = tokio::select! {
+            res = listener.accept() => res,
+            _ = stop_rx => {
+                log::info!("服务端等待被用户中断");
+                return;
+            }
+        };
+        match accept_result {
             Ok((stream, peer)) => {
                 log::info!("接入连接: {}", peer);
                 let st = app_handle.state::<ConnectionState>();
@@ -87,6 +98,13 @@ async fn start_server(
     });
     let _ = state;
     Ok(hint_ip)
+}
+
+/// 主动断开：服务端取消等待 / 客户端断开已连接
+#[tauri::command]
+async fn disconnect(state: tauri::State<'_, ConnectionState>) -> Result<(), String> {
+    state.disconnect().await;
+    Ok(())
 }
 
 /// 作为客户端连接到对方
@@ -221,6 +239,7 @@ async fn download_file(
 
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -237,6 +256,7 @@ pub fn run() {
             local_ips,
             start_server,
             connect_peer,
+            disconnect,
             send_text,
             send_file,
             download_file,

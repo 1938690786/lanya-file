@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::Mutex;
+use tokio::sync::{oneshot, Mutex};
+use tokio::task::JoinHandle;
 
 /// 活动连接：写半部分 + 一个文件 id 计数器 + 接收到的文件路径表
 pub struct ConnectionState {
@@ -17,6 +18,10 @@ pub struct ConnectionState {
     pub next_file_id: AtomicU64,
     pub received_files: Mutex<HashMap<String, PathBuf>>, // fileId -> 本地保存路径
     pub app_handle: AppHandle,
+    /// 取消等待中的 accept（服务端未连接时）
+    pub stop_tx: Mutex<Option<oneshot::Sender<()>>>,
+    /// reader 任务句柄，断开时 abort
+    pub reader_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ConnectionState {
@@ -26,22 +31,41 @@ impl ConnectionState {
             next_file_id: AtomicU64::new(1),
             received_files: Mutex::new(HashMap::new()),
             app_handle: app,
+            stop_tx: Mutex::new(None),
+            reader_handle: Mutex::new(None),
         }
     }
 
     pub async fn set_connection(&self, stream: tokio::net::TcpStream) {
         let (read_half, write_half) = stream.into_split();
         *self.writer.lock().await = Some(write_half);
+        // 连接建立，accept 已结束，清掉 stop_tx
+        *self.stop_tx.lock().await = None;
         let _ = self.app_handle.emit("peer-connected", ());
         // 启动 reader
         let app = self.app_handle.clone();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             run_reader(app, read_half).await;
         });
+        *self.reader_handle.lock().await = Some(handle);
     }
 
+    /// 主动断开：取消 accept、中止 reader、关写半部分、发断开事件
+    pub async fn disconnect(&self) {
+        if let Some(tx) = self.stop_tx.lock().await.take() {
+            let _ = tx.send(());
+        }
+        if let Some(h) = self.reader_handle.lock().await.take() {
+            h.abort();
+        }
+        *self.writer.lock().await = None;
+        let _ = self.app_handle.emit("peer-disconnected", ());
+    }
+
+    /// reader 自然结束（EOF/错误）时调用
     pub async fn clear(&self) {
         *self.writer.lock().await = None;
+        *self.reader_handle.lock().await = None;
         let _ = self.app_handle.emit("peer-disconnected", ());
     }
 }

@@ -90,6 +90,13 @@ button {
 button:hover:not(:disabled) { background: var(--accent-2); }
 button:disabled { background: var(--panel-2); color: var(--muted); cursor: not-allowed; }
 
+.btn-stop {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--err);
+}
+.btn-stop:hover:not(:disabled) { background: var(--err); color: white; }
+
 .hint { color: var(--muted); font-size: 12px; }
 
 .chat {

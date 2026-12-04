@@ -1,7 +1,7 @@
 // 蓝亚互传 - 前端逻辑
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
-const { open } = window.__TAURI__.dialog;
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 
 const $ = (id) => document.getElementById(id);
 
@@ -169,6 +169,7 @@ $("btn-start").addEventListener("click", async () => {
     const ip = await invoke("start_server", { port });
     setStatus("等待连接 · " + ip, "connecting");
     $("btn-start").disabled = true;
+    $("btn-stop").style.display = "";
     addSystem("服务已启动，监听 " + ip + ":" + port);
     addSystem("提示：请先在两台机器的系统蓝牙设置里配对并启用蓝牙网络（PAN），再用客户端输入对方 IP 连接。");
   } catch (e) {
@@ -176,6 +177,22 @@ $("btn-start").addEventListener("click", async () => {
     addSystem("启动失败: " + e);
   }
 });
+
+// 中断服务端等待
+$("btn-stop").addEventListener("click", async () => {
+  try {
+    await invoke("disconnect");
+  } catch (e) {
+    console.error(e);
+  }
+  resetServerUI();
+});
+
+function resetServerUI() {
+  $("btn-start").disabled = false;
+  $("btn-stop").style.display = "none";
+  setStatus("未连接");
+}
 
 // ===== 客户端连接 =====
 $("btn-connect").addEventListener("click", async () => {
@@ -186,11 +203,28 @@ $("btn-connect").addEventListener("click", async () => {
   try {
     await invoke("connect_peer", { ip, port });
     $("btn-connect").disabled = true;
+    $("btn-stop-client").style.display = "";
   } catch (e) {
     setStatus("连接失败", "error");
     addSystem("连接失败: " + e);
   }
 });
+
+// 中断客户端连接
+$("btn-stop-client").addEventListener("click", async () => {
+  try {
+    await invoke("disconnect");
+  } catch (e) {
+    console.error(e);
+  }
+  resetClientUI();
+});
+
+function resetClientUI() {
+  $("btn-connect").disabled = false;
+  $("btn-stop-client").style.display = "none";
+  setStatus("未连接");
+}
 
 // ===== 发送文本 =====
 async function sendText() {
@@ -236,12 +270,20 @@ setStatus("未连接");
     setStatus("已连接", "connected");
     setConnected(true);
     addSystem("对方已连接");
+    // 连接建立后，中断按钮变成「断开连接」
+    $("btn-stop").textContent = "断开连接";
+    $("btn-stop-client").textContent = "断开连接";
   });
 
   await listen("peer-disconnected", () => {
     setStatus("已断开", "error");
     setConnected(false);
     addSystem("对方已断开");
+    // 复位两端按钮，允许重新连接/重启服务
+    $("btn-stop").textContent = "中断";
+    $("btn-stop-client").textContent = "中断";
+    resetServerUI();
+    resetClientUI();
   });
 
   await listen("text-received", (e) => {
