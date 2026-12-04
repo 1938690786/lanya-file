@@ -53,7 +53,7 @@ async fn run_reader(app: AppHandle, mut reader: OwnedReadHalf) {
             Ok(Frame::Text(text)) => {
                 let _ = app.emit("text-received", serde_json::json!({ "text": text }));
             }
-            Ok(Frame::File { name, size }) => {
+            Ok(Frame::File { name, size, transfer_id }) => {
                 // 精确读取 size 字节到下载目录
                 let app_dir = match app.path().app_data_dir() {
                     Ok(p) => p.join("downloads"),
@@ -73,8 +73,17 @@ async fn run_reader(app: AppHandle, mut reader: OwnedReadHalf) {
                 let file_id = format!("f{}", fid);
                 let safe_name = sanitize_filename(&name);
                 let dest = unique_path(&app_dir, &safe_name);
+                let tid_hex = hex_encode(&transfer_id);
 
-                let written = match stream_to_file(&mut reader, size, &dest).await {
+                let written = match stream_to_file(
+                    &mut reader,
+                    size,
+                    &dest,
+                    &app,
+                    &tid_hex,
+                )
+                .await
+                {
                     Ok(n) => n,
                     Err(e) => {
                         log::error!("接收文件失败: {}", e);
@@ -87,12 +96,24 @@ async fn run_reader(app: AppHandle, mut reader: OwnedReadHalf) {
                 };
 
                 state.received_files.lock().await.insert(file_id.clone(), dest.clone());
+                // 传输完成事件（进度 100%）
+                let _ = app.emit(
+                    "transfer-progress",
+                    serde_json::json!({
+                        "transferId": tid_hex,
+                        "direction": "receiving",
+                        "transferred": written,
+                        "total": size,
+                        "done": true,
+                    }),
+                );
                 let _ = app.emit(
                     "file-received",
                     serde_json::json!({
                         "fileId": file_id,
                         "name": name,
                         "size": written,
+                        "transferId": tid_hex,
                     }),
                 );
             }
@@ -107,10 +128,13 @@ async fn run_reader(app: AppHandle, mut reader: OwnedReadHalf) {
 }
 
 /// 从 reader 精确读取 `size` 字节写入文件，边读边写，不占大内存。
+/// 每读一批就发一次进度事件。
 async fn stream_to_file(
     reader: &mut OwnedReadHalf,
     size: u64,
     dest: &PathBuf,
+    app: &AppHandle,
+    transfer_id: &str,
 ) -> std::io::Result<u64> {
     use tokio::fs::File;
     use tokio::io::BufWriter;
@@ -118,15 +142,40 @@ async fn stream_to_file(
     let mut remaining = size;
     let mut buf = vec![0u8; 64 * 1024];
     let mut written = 0u64;
+    // 进度节流：每 PROGRESS_INTERVAL_MS 毫秒最多发一次，避免事件风暴
+    let mut last_emit = std::time::Instant::now();
+    const PROGRESS_INTERVAL_MS: u64 = 200;
     while remaining > 0 {
         let want = std::cmp::min(buf.len() as u64, remaining) as usize;
         let n = reader.read_exact(&mut buf[..want]).await?;
         file.write_all(&buf[..n]).await?;
         remaining -= n as u64;
         written += n as u64;
+        if last_emit.elapsed().as_millis() as u64 >= PROGRESS_INTERVAL_MS {
+            let _ = app.emit(
+                "transfer-progress",
+                serde_json::json!({
+                    "transferId": transfer_id,
+                    "direction": "receiving",
+                    "transferred": written,
+                    "total": size,
+                    "done": false,
+                }),
+            );
+            last_emit = std::time::Instant::now();
+        }
     }
     file.flush().await?;
     Ok(written)
+}
+
+/// 16 字节 transfer_id 转 hex 字符串（32 字符），便于前端比较
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
 }
 
 fn sanitize_filename(name: &str) -> String {

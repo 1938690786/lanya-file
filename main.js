@@ -6,6 +6,8 @@ const { open } = window.__TAURI__.dialog;
 const $ = (id) => document.getElementById(id);
 
 let connectionActive = false;
+// transferId -> { barEl, percentEl, doneEl }
+const transferBars = {};
 
 // ===== 状态管理 =====
 function setStatus(text, cls = "") {
@@ -42,7 +44,8 @@ function addTextMessage(text, fromMe, ts) {
   scrollBottom();
 }
 
-function addFileMessage(name, size, fromMe, ts, fileId) {
+// 创建一个文件消息卡片，返回 progress 容器引用
+function addFileMessage(name, size, fromMe, ts, fileId, transferId) {
   const div = document.createElement("div");
   div.className = "msg file " + (fromMe ? "me" : "peer");
 
@@ -59,28 +62,42 @@ function addFileMessage(name, size, fromMe, ts, fileId) {
   sizeEl.textContent = humanSize(size);
   card.appendChild(sizeEl);
 
+  // 进度条容器（先放一个占位，传输进行中显示，完成后替换为完成状态/下载按钮）
+  const progressWrap = document.createElement("div");
+  progressWrap.className = "progress-wrap";
+  const bar = document.createElement("div");
+  bar.className = "progress-bar";
+  const fill = document.createElement("div");
+  fill.className = "progress-fill";
+  bar.appendChild(fill);
+  const percentEl = document.createElement("div");
+  percentEl.className = "progress-text";
+  percentEl.textContent = fromMe ? "发送中 0%" : "接收中 0%";
+  progressWrap.appendChild(bar);
+  progressWrap.appendChild(percentEl);
+  card.appendChild(progressWrap);
+
+  // 下载按钮（接收方才有，默认隐藏，传输完成后显示）
+  let dlBtn = null;
   if (!fromMe && fileId) {
-    const btn = document.createElement("button");
-    btn.className = "download-btn";
-    btn.textContent = "下载";
-    btn.onclick = async () => {
-      btn.disabled = true;
-      btn.textContent = "下载中…";
+    dlBtn = document.createElement("button");
+    dlBtn.className = "download-btn";
+    dlBtn.textContent = "下载";
+    dlBtn.style.display = "none";
+    dlBtn.onclick = async () => {
+      dlBtn.disabled = true;
+      dlBtn.textContent = "已保存";
       try {
         const saved = await invoke("download_file", { fileId });
-        btn.textContent = "已保存: " + saved;
+        dlBtn.textContent = "已保存到下载目录";
+        dlBtn.title = saved;
       } catch (e) {
-        btn.textContent = "失败";
-        btn.disabled = false;
+        dlBtn.textContent = "失败";
+        dlBtn.disabled = false;
         console.error(e);
       }
     };
-    card.appendChild(btn);
-  } else if (fromMe) {
-    const note = document.createElement("div");
-    note.className = "file-size";
-    note.textContent = "已发送";
-    card.appendChild(note);
+    card.appendChild(dlBtn);
   }
 
   div.appendChild(card);
@@ -92,6 +109,30 @@ function addFileMessage(name, size, fromMe, ts, fileId) {
 
   $("messages").appendChild(div);
   scrollBottom();
+
+  // 登记进度条
+  if (transferId) {
+    transferBars[transferId] = { fill, percentEl, progressWrap, dlBtn, fromMe, size };
+  }
+  return div;
+}
+
+// 更新进度条
+function updateProgress(p) {
+  const entry = transferBars[p.transferId];
+  if (!entry) return;
+  const pct = p.total > 0 ? Math.min(100, (p.transferred / p.total) * 100) : 0;
+  entry.fill.style.width = pct.toFixed(1) + "%";
+  const label = entry.fromMe ? "发送中" : "接收中";
+  entry.percentEl.textContent = `${label} ${pct.toFixed(0)}% · ${humanSize(p.transferred)}/${humanSize(p.total)}`;
+  if (p.done) {
+    entry.fill.classList.add("done");
+    entry.percentEl.textContent = entry.fromMe ? "已发送 ✓" : "已接收 ✓";
+    // 接收方：显示下载按钮
+    if (!entry.fromMe && entry.dlBtn) {
+      entry.dlBtn.style.display = "";
+    }
+  }
 }
 
 function fmtTime(ts) {
@@ -178,9 +219,9 @@ $("btn-send-file").addEventListener("click", async () => {
       directory: false,
     });
     if (!selected) return;
-    addSystem("正在发送文件…");
+    // 先在界面上放一个「发送中」的文件消息卡片，transferId 由后端生成后通过进度事件回填
     const info = await invoke("send_file", { path: selected });
-    addFileMessage(info.name, info.size, true, Date.now(), null);
+    addFileMessage(info.name, info.size, true, Date.now(), null, info.transferId);
   } catch (e) {
     addSystem("发送文件失败: " + e);
   }
@@ -209,10 +250,20 @@ setStatus("未连接");
 
   await listen("file-received", (e) => {
     const p = e.payload;
-    addFileMessage(p.name, p.size, false, Date.now(), p.fileId);
+    // 接收完成：补一个文件消息卡片（进度已 100%）
+    addFileMessage(p.name, p.size, false, Date.now(), p.fileId, p.transferId);
+    // 如果有登记的进度条（接收过程中已创建），标记完成
+    if (transferBars[p.transferId]) {
+      updateProgress({
+        transferId: p.transferId,
+        transferred: p.size,
+        total: p.size,
+        done: true,
+      });
+    }
   });
 
   await listen("transfer-progress", (e) => {
-    console.log("transfer", e.payload);
+    updateProgress(e.payload);
   });
 })();

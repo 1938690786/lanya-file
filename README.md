@@ -3,6 +3,8 @@
 两台电脑之间**离线**互发文本消息和任意类型文件，基于 **蓝牙局域网（Bluetooth PAN）+ TCP**。
 不联网、不依赖云服务、点对点直连。跨平台（macOS / Windows）。
 
+![icon](src-tauri/icons/icon.png)
+
 ## 工作原理
 
 软件本身不直接实现蓝牙协议，而是复用操作系统提供的「蓝牙 PAN」网络：
@@ -44,7 +46,7 @@
 
 ### 环境要求
 - Rust（已配置 USTC 镜像加速）
-- Node.js 18+
+- Node.js 18+（推荐用 nvm 管理）
 - macOS: Xcode Command Line Tools
 - Windows: MSVC 工具链 + WebView2
 
@@ -54,16 +56,99 @@ npm install
 npm run tauri dev
 ```
 
-### 打包
-```bash
-# 当前平台
-npm run tauri build
+### 打包：本机直接出包（推荐，最快最稳）
 
-# 跨平台出包用 GitHub Actions（见 .github/workflows/release.yml）
-git tag v0.1.0
-git push origin v0.1.0
+在一台机器上就能出**当前平台**的安装包，不依赖 CI：
+
+```bash
+npm install
+npm run tauri build
 ```
-打 tag 后 Actions 会自动构建 macOS(arm/intel) 和 Windows 安装包并发布到 Release。
+
+产物在 `src-tauri/target/release/bundle/` 下：
+- **macOS** → `bundle/dmg/Lanya_<ver>_x64.dmg`（或 `_aarch64.dmg`）+ `bundle/macos/Lanya.app`
+- **Windows** → `bundle/nsis/*.exe`（NSIS 安装器）+ `bundle/msi/*.msi`
+
+#### macOS 本机出包详解
+
+```bash
+# 1. 装 Rust（国内用 USTC 镜像）
+curl --proto '=https' --tlsv1.2 -sSf https://mirrors.ustc.edu.cn/rust-static/rustup/dist/x86_64-apple-darwin/rustup-init -o /tmp/rustup-init
+chmod +x /tmp/rustup-init
+RUSTUP_DIST_SERVER="https://mirrors.ustc.edu.cn/rust-static" /tmp/rustup-init -y --profile minimal
+source "$HOME/.cargo/env"
+
+# 2. 配 crates.io USTC 镜像（首次）
+mkdir -p ~/.cargo
+cat > ~/.cargo/config.toml <<'EOF'
+[source.crates-io]
+replace-with = "ustc"
+[source.ustc]
+registry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"
+[net]
+git-fetch-with-cli = true
+EOF
+
+# 3. 装 Node（用 nvm）
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
+source ~/.nvm/nvm.sh
+nvm install 18 && nvm use 18
+
+# 4. 出包
+cd lanya-file
+npm install
+npm run tauri build
+```
+
+> **架构说明**：本机只能出当前 CPU 架构的包。
+> - Intel Mac → `x64.dmg`（arm Mac 通过 Rosetta 也能运行）
+> - Apple Silicon Mac（M 系列）→ `aarch64.dmg`
+> - 要同时出 arm + intel 两版，需要分别在两种机器上跑，或用 CI。
+
+#### Windows 本机出包
+```powershell
+# 装 Rust: https://www.rust-lang.org/tools/install （选 x86_64-pc-windows-msvc）
+# 装 Node: https://nodejs.org (LTS)
+# 装 WebView2: Windows 11 自带；Windows 10 需手动装
+npm install
+npm run tauri build
+```
+
+### 打包：用 GitHub Actions 跨平台出包
+
+把仓库推到 GitHub 后，打 tag 触发自动构建：
+
+```bash
+git tag v0.1.x
+git push origin v0.1.x
+```
+
+Actions 会在 macOS(arm/intel) + Windows 上并行构建，并自动发布到 Release（见 `.github/workflows/release.yml`）。
+
+> ⚠️ GitHub 免费额度下 macOS runner 经常排队/被取消。如果 CI 跑不出 mac 包，**直接用上面的本机出包方法**，几分钟就出，更可靠。
+
+### 上传产物到 Release（本机出包后补传）
+
+如果本机出了包想挂到已有 Release：
+```bash
+# 用 gh CLI（推荐）
+gh release upload v0.1.x src-tauri/target/release/bundle/dmg/*.dmg
+
+# 或用 curl + token
+curl -X POST -H "Authorization: token <PAT>" \
+  -H "Content-Type: application/octet-stream" \
+  --upload-file Lanya_xxx.dmg \
+  "https://uploads.github.com/repos/<owner>/<repo>/releases/<release_id>/assets?name=Lanya_xxx.dmg"
+```
+
+### 网络代理（国内推送 GitHub）
+
+如果终端 `git push` 连不上 github.com，但浏览器能开 GitHub，说明浏览器走了代理而终端没有。
+给当前仓库配上代理即可（Clash 默认端口 7897）：
+```bash
+git config http.proxy http://127.0.0.1:7897
+git config https.proxy http://127.0.0.1:7897
+```
 
 ## 使用
 

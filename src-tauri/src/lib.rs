@@ -4,12 +4,40 @@ mod transport;
 use crate::transport::ConnectionState;
 use serde::Serialize;
 use std::path::Path;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[derive(Serialize)]
 pub struct FileInfo {
     pub name: String,
     pub size: u64,
+    pub transfer_id: String,
+}
+
+/// 生成 16 字节随机 transfer id（hex 字符串，32 字符）
+fn new_transfer_id() -> [u8; 16] {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let mut tid = [0u8; 16];
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let nanos = now.as_nanos();
+    // 用纳秒 + 简单 xorshift 填充，避免引入 rand 依赖
+    let mut state = nanos as u64 ^ 0x9E3779B97F4A7C15;
+    for i in 0..16 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        tid[i] = (state & 0xff) as u8;
+    }
+    tid
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
 }
 
 /// 获取本机所有非环回、非虚拟可能可用的 IP，用于提示用户
@@ -89,10 +117,11 @@ async fn send_text(state: tauri::State<'_, ConnectionState>, text: String) -> Re
         .map_err(|e| format!("发送失败: {e}"))
 }
 
-/// 发送文件：读文件流式写入连接
+/// 发送文件：读文件流式写入连接，并周期性发送进度事件
 #[tauri::command]
 async fn send_file(
     state: tauri::State<'_, ConnectionState>,
+    app: tauri::AppHandle,
     path: String,
 ) -> Result<FileInfo, String> {
     let p = Path::new(&path);
@@ -105,31 +134,77 @@ async fn send_file(
         .map_err(|e| format!("读取文件信息失败: {e}"))?;
     let size = meta.len();
 
+    let tid = new_transfer_id();
+    let tid_hex = hex_encode(&tid);
+
     let file = tokio::fs::File::open(p)
         .await
         .map_err(|e| format!("打开文件失败: {e}"))?;
-    let mut reader = tokio::io::BufReader::new(file);
 
+    // 先占住 writer 锁，写文件头
     let mut guard = state.writer.lock().await;
     let w = guard.as_mut().ok_or("未连接，无法发送".to_string())?;
 
-    protocol::write_file_header(w, &name, size)
+    protocol::write_file_header(w, &name, size, &tid)
         .await
         .map_err(|e| format!("写文件头失败: {e}"))?;
 
-    // 流式复制文件内容到连接
-    use tokio::io::AsyncWriteExt;
-    let written = tokio::io::copy(&mut reader, w)
-        .await
-        .map_err(|e| format!("传输文件数据失败: {e}"))?;
+    // 分块发送，每块之间发进度事件。
+    // 不能用 tokio::io::copy（拿不到进度），自己循环。
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut reader = tokio::io::BufReader::new(file);
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut written = 0u64;
+    let mut last_emit = std::time::Instant::now();
+    const PROGRESS_INTERVAL_MS: u64 = 200;
+
+    loop {
+        let n = reader.read(&mut buf).await.map_err(|e| format!("读文件失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        w.write_all(&buf[..n])
+            .await
+            .map_err(|e| format!("传输文件数据失败: {e}"))?;
+        written += n as u64;
+        if last_emit.elapsed().as_millis() as u64 >= PROGRESS_INTERVAL_MS {
+            let _ = app.emit(
+                "transfer-progress",
+                serde_json::json!({
+                    "transferId": tid_hex,
+                    "direction": "sending",
+                    "transferred": written,
+                    "total": size,
+                    "done": false,
+                }),
+            );
+            last_emit = std::time::Instant::now();
+        }
+    }
     w.flush()
         .await
         .map_err(|e| format!("flush 失败: {e}"))?;
 
+    // 发送完成事件
+    let _ = app.emit(
+        "transfer-progress",
+        serde_json::json!({
+            "transferId": tid_hex,
+            "direction": "sending",
+            "transferred": written,
+            "total": size,
+            "done": true,
+        }),
+    );
+
     if written != size {
         return Err(format!("传输不完整: {written}/{} 字节", size));
     }
-    Ok(FileInfo { name, size })
+    Ok(FileInfo {
+        name,
+        size,
+        transfer_id: tid_hex,
+    })
 }
 
 /// 下载（返回已接收文件在本地的保存路径）
